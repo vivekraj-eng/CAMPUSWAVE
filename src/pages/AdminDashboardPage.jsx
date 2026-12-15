@@ -235,7 +235,8 @@ export default function AdminDashboardPage() {
 
   // 2. Logged out: Redirect to login preserving destination
   if (!isAuthenticated) {
-    return <Navigate to="/login?redirect=/admin" state={{ from: location }} replace />;
+    const redirectPath = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?redirect=${redirectPath}`} state={{ from: location }} replace />;
   }
 
   // 3. Logged-in Student or RJ: Station Administration Restricted

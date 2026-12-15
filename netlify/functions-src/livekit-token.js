@@ -119,9 +119,15 @@ export async function handler(event) {
         };
       }
 
-      // Initialize Supabase to verify JWT & retrieve user role
-      const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-        auth: { persistSession: false }
+      // Initialize Supabase to verify JWT & retrieve user role with caller's auth context
+      const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || supabaseAnonKey;
+      const supabase = createClient(supabaseUrl, supabaseKey, {
+        auth: { persistSession: false },
+        global: {
+          headers: {
+            Authorization: `Bearer ${token}`
+          }
+        }
       });
 
       const { data: { user }, error: userError } = await supabase.auth.getUser(token);
@@ -236,8 +242,14 @@ export async function handler(event) {
         return { statusCode: 401, headers, body: JSON.stringify({ error: 'UNAUTHORIZED' }) };
       }
 
-      const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-        auth: { persistSession: false }
+      const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || supabaseAnonKey;
+      const supabase = createClient(supabaseUrl, supabaseKey, {
+        auth: { persistSession: false },
+        global: {
+          headers: {
+            Authorization: `Bearer ${token}`
+          }
+        }
       });
 
       const { data: { user }, error: userError } = await supabase.auth.getUser(token);
@@ -275,7 +287,7 @@ export async function handler(event) {
           current_artist: null,
           updated_at: new Date().toISOString()
         })
-        .neq('id', '00000000-0000-0000-0000-000000000000');
+        .eq('id', 1);
 
       return {
         statusCode: 200,

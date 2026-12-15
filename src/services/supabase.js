@@ -34,8 +34,11 @@ function createFallbackClient() {
           updateUser: async () => ({ data: null, error: new Error('Supabase URL/Key not configured in .env') }),
           resend: async () => ({ data: null, error: new Error('Supabase URL/Key not configured in .env') }),
           onAuthStateChange: (cb) => {
-            cb('INITIAL_SESSION', null);
-            return { data: { subscription: { unsubscribe: () => {} } } };
+            let active = true;
+            queueMicrotask(() => {
+              if (active) cb('INITIAL_SESSION', null);
+            });
+            return { data: { subscription: { unsubscribe: () => { active = false; } } } };
           }
         };
       }

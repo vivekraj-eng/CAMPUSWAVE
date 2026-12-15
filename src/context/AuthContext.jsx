@@ -8,24 +8,86 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
+  const [isRecovery, setIsRecovery] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const isMountedRef = useRef(true);
+  const syncSeqRef = useRef(0);
+  const inFlightActionRef = useRef(false);
 
-  const loadUserProfile = useCallback(async (userId) => {
-    if (!userId) return null;
-    try {
-      return await authService.getProfile(userId);
-    } catch (err) {
-      console.warn('Profile fetch exception:', err);
-      return null;
-    }
+  const clearRecovery = useCallback(() => {
+    setIsRecovery(false);
   }, []);
 
+  const commitSessionState = useCallback(
+    async (nextSession, { verifyUser = false, syncRole = true, recovery = null } = {}) => {
+      const seq = ++syncSeqRef.current;
+
+      if (!nextSession?.user) {
+        if (isMountedRef.current && seq === syncSeqRef.current) {
+          setSession(null);
+          setUser(null);
+          setProfile(null);
+          if (recovery !== null) setIsRecovery(recovery);
+          setLoading(false);
+        }
+        return;
+      }
+
+      let activeUser = nextSession.user;
+
+      if (verifyUser) {
+        try {
+          const { data: userData, error: userError } = await supabase.auth.getUser();
+          if (userError) {
+            const status = userError.status;
+            if (status === 401 || status === 403 || userError.code === 'user_not_found') {
+              await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+              if (isMountedRef.current && seq === syncSeqRef.current) {
+                setSession(null);
+                setUser(null);
+                setProfile(null);
+                setIsRecovery(false);
+                setLoading(false);
+              }
+              return;
+            }
+          } else if (userData?.user) {
+            activeUser = userData.user;
+          }
+        } catch (err) {
+          console.warn('User verification warning:', err);
+        }
+      }
+
+      let resolvedProfile = null;
+      try {
+        resolvedProfile = syncRole
+          ? await authService.syncAndGetProfile(activeUser.id)
+          : await authService.getProfile(activeUser.id);
+      } catch (err) {
+        console.warn('Profile resolution exception:', err);
+      }
+
+      if (!isMountedRef.current || seq !== syncSeqRef.current) {
+        return;
+      }
+
+      setSession(nextSession);
+      setUser(activeUser);
+      setProfile(resolvedProfile);
+      if (recovery !== null) setIsRecovery(recovery);
+      setLoading(false);
+    },
+    []
+  );
+
   const refreshSession = useCallback(async () => {
+    const seq = ++syncSeqRef.current;
     try {
-      const { session: currentSession, user: currentUser, profile: currentProfile } = await authService.getSession();
-      if (isMountedRef.current) {
+      const { session: currentSession, user: currentUser, profile: currentProfile } =
+        await authService.getSession();
+      if (isMountedRef.current && seq === syncSeqRef.current) {
         setSession(currentSession);
         setUser(currentUser);
         setProfile(currentProfile);
@@ -33,7 +95,7 @@ export function AuthProvider({ children }) {
     } catch (err) {
       console.warn('Session load error:', err);
     } finally {
-      if (isMountedRef.current) {
+      if (isMountedRef.current && seq === syncSeqRef.current) {
         setLoading(false);
       }
     }
@@ -47,77 +109,59 @@ export function AuthProvider({ children }) {
       return;
     }
 
-    // Resolve initial session immediately from persistent storage
-    refreshSession();
-
-    // Set up centralized Supabase Auth State Change Listener
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, newSession) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, newSession) => {
       if (!isMountedRef.current) return;
 
       switch (event) {
         case 'INITIAL_SESSION':
-          if (newSession?.user) {
-            setSession(newSession);
-            setUser(newSession.user);
-            try {
-              await supabase.rpc('sync_authorized_staff_role');
-            } catch (err) {}
-            const p = await loadUserProfile(newSession.user.id);
-            if (isMountedRef.current) setProfile(p);
-          } else {
-            setSession(null);
-            setUser(null);
-            setProfile(null);
-          }
-          if (isMountedRef.current) setLoading(false);
+          commitSessionState(newSession, { verifyUser: true, syncRole: true });
+          break;
+
+        case 'PASSWORD_RECOVERY':
+          commitSessionState(newSession, { syncRole: true, recovery: true });
           break;
 
         case 'SIGNED_IN':
-          if (newSession?.user) {
-            setSession(newSession);
-            setUser(newSession.user);
-            try {
-              await supabase.rpc('sync_authorized_staff_role');
-            } catch (err) {
-              // RPC may not exist if migration not yet applied
-            }
-            const p = await loadUserProfile(newSession.user.id);
-            if (isMountedRef.current) setProfile(p);
+          // If signIn/signUp is currently running, it handles state commit atomically
+          if (inFlightActionRef.current) {
+            break;
           }
-          if (isMountedRef.current) setLoading(false);
+          commitSessionState(newSession, { syncRole: true });
           break;
 
         case 'SIGNED_OUT':
+          syncSeqRef.current += 1;
           setSession(null);
           setUser(null);
           setProfile(null);
-          if (isMountedRef.current) setLoading(false);
+          setIsRecovery(false);
+          setLoading(false);
           break;
 
         case 'TOKEN_REFRESHED':
           if (newSession?.user) {
             setSession(newSession);
             setUser(newSession.user);
+            setLoading(false);
+          } else {
+            syncSeqRef.current += 1;
+            setSession(null);
+            setUser(null);
+            setProfile(null);
+            setLoading(false);
           }
-          if (isMountedRef.current) setLoading(false);
           break;
 
         case 'USER_UPDATED':
-          if (newSession?.user) {
-            setSession(newSession);
-            setUser(newSession.user);
-            const p = await loadUserProfile(newSession.user.id);
-            if (isMountedRef.current) setProfile(p);
-          }
-          if (isMountedRef.current) setLoading(false);
+          commitSessionState(newSession, { syncRole: false });
           break;
 
         default:
           if (newSession?.user) {
-            setSession(newSession);
-            setUser(newSession.user);
+            commitSessionState(newSession, { syncRole: false });
+          } else {
+            setLoading(false);
           }
-          if (isMountedRef.current) setLoading(false);
           break;
       }
     });
@@ -126,39 +170,71 @@ export function AuthProvider({ children }) {
       isMountedRef.current = false;
       subscription?.unsubscribe();
     };
-  }, [loadUserProfile]);
+  }, [commitSessionState]);
 
   const signIn = async (email, password) => {
     setLoading(true);
-    const res = await authService.signIn(email, password);
-    if (!res.error && res.session) {
-      setSession(res.session);
-      setUser(res.user);
-      setProfile(res.profile);
+    inFlightActionRef.current = true;
+    const seq = ++syncSeqRef.current;
+    try {
+      const res = await authService.signIn(email, password);
+      if (isMountedRef.current && seq === syncSeqRef.current) {
+        if (!res.error && res.session) {
+          setSession(res.session);
+          setUser(res.user);
+          setProfile(res.profile);
+          setIsRecovery(false);
+        }
+        setLoading(false);
+      }
+      return res;
+    } catch (err) {
+      if (isMountedRef.current && seq === syncSeqRef.current) {
+        setLoading(false);
+      }
+      return { user: null, profile: null, session: null, error: err };
+    } finally {
+      inFlightActionRef.current = false;
     }
-    setLoading(false);
-    return res;
   };
 
   const signUp = async (email, password, fullName) => {
     setLoading(true);
-    const res = await authService.signUp(email, password, fullName);
-    if (!res.error && res.session) {
-      setSession(res.session);
-      setUser(res.user);
-      setProfile(res.profile);
+    inFlightActionRef.current = true;
+    const seq = ++syncSeqRef.current;
+    try {
+      const res = await authService.signUp(email, password, fullName);
+      if (isMountedRef.current && seq === syncSeqRef.current) {
+        if (!res.error && res.session) {
+          setSession(res.session);
+          setUser(res.user);
+          setProfile(res.profile);
+          setIsRecovery(false);
+        }
+        setLoading(false);
+      }
+      return res;
+    } catch (err) {
+      if (isMountedRef.current && seq === syncSeqRef.current) {
+        setLoading(false);
+      }
+      return { user: null, profile: null, session: null, requiresVerification: false, error: err };
+    } finally {
+      inFlightActionRef.current = false;
     }
-    setLoading(false);
-    return res;
   };
 
   const signOut = async () => {
     setLoading(true);
+    syncSeqRef.current += 1;
     await authService.signOut();
-    setSession(null);
-    setUser(null);
-    setProfile(null);
-    setLoading(false);
+    if (isMountedRef.current) {
+      setSession(null);
+      setUser(null);
+      setProfile(null);
+      setIsRecovery(false);
+      setLoading(false);
+    }
   };
 
   const resetPassword = async (email) => {
@@ -166,7 +242,11 @@ export function AuthProvider({ children }) {
   };
 
   const updatePassword = async (newPassword) => {
-    return await authService.updatePassword(newPassword);
+    const res = await authService.updatePassword(newPassword);
+    if (!res?.error) {
+      setIsRecovery(false);
+    }
+    return res;
   };
 
   const resendVerification = async (email) => {
@@ -181,6 +261,8 @@ export function AuthProvider({ children }) {
     session,
     profile,
     role,
+    isRecovery,
+    clearRecovery,
     loading,
     isAuthenticated: Boolean(user && session),
     signIn,

@@ -11,13 +11,16 @@ CREATE OR REPLACE FUNCTION public.check_profile_role_update()
 RETURNS trigger AS $$
 BEGIN
   IF NEW.role IS DISTINCT FROM OLD.role THEN
-    IF public.get_user_role() <> 'admin' THEN
+    IF current_setting('campuswave.syncing_staff_role', true) = 'on' THEN
+      RETURN NEW;
+    END IF;
+    IF COALESCE(public.get_user_role(), '') <> 'admin' THEN
       RAISE EXCEPTION 'Access Denied: Only Station Administrators can modify user authorization roles.';
     END IF;
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS trg_prevent_role_escalation ON public.profiles;
 CREATE TRIGGER trg_prevent_role_escalation

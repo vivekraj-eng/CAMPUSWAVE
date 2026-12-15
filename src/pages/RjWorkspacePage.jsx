@@ -162,7 +162,8 @@ export default function RjWorkspacePage() {
 
   // 2. Logged out: Redirect to login preserving destination
   if (!isAuthenticated) {
-    return <Navigate to="/login?redirect=/rj" state={{ from: location }} replace />;
+    const redirectPath = encodeURIComponent(location.pathname + location.search);
+    return <Navigate to={`/login?redirect=${redirectPath}`} state={{ from: location }} replace />;
   }
 
   // 3. Logged-in Student: Access restricted screen

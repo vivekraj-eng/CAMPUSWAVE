@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import {
   Lock,
@@ -29,6 +29,8 @@ export default function AuthPage() {
 
   const {
     isAuthenticated,
+    isRecovery,
+    clearRecovery,
     loading: authLoading,
     signIn,
     signUp,
@@ -39,23 +41,47 @@ export default function AuthPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const queryRedirect = new URLSearchParams(location.search).get('redirect');
+  const recoveryTimerRef = useRef(null);
 
-  // Compute destination preserving redirect parameter or defaulting to /dashboard
-  const getDestination = () => {
+  // Compute safe destination preserving redirect parameter or defaulting to /dashboard
+  const getDestination = useCallback(() => {
     const requested = queryRedirect || location.state?.from?.pathname;
-    if (requested && requested !== '/login' && requested !== '/auth') {
+    if (
+      requested &&
+      requested.startsWith('/') &&
+      !requested.startsWith('//') &&
+      !requested.startsWith('/login') &&
+      !requested.startsWith('/auth')
+    ) {
       return requested;
     }
     return '/dashboard';
-  };
+  }, [queryRedirect, location.state]);
+
+  // Clean up recovery redirect timer on unmount
+  useEffect(() => {
+    return () => {
+      if (recoveryTimerRef.current) {
+        clearTimeout(recoveryTimerRef.current);
+      }
+    };
+  }, []);
 
   // Automatically navigate once Supabase confirms authenticated session and auth state is available
   useEffect(() => {
-    if (!authLoading && isAuthenticated && mode !== 'recovery') {
-      const destination = getDestination();
-      navigate(destination, { replace: true });
+    if (!authLoading && isAuthenticated && !isRecovery && mode !== 'recovery') {
+      navigate(getDestination(), { replace: true });
     }
-  }, [isAuthenticated, authLoading, mode, queryRedirect, location.state, navigate]);
+  }, [isAuthenticated, authLoading, isRecovery, mode, getDestination, navigate]);
+
+  // Switch into recovery mode whenever AuthContext detects PASSWORD_RECOVERY
+  useEffect(() => {
+    if (isRecovery) {
+      setMode('recovery');
+      setErrorMsg('');
+      setShowResendBtn(false);
+    }
+  }, [isRecovery]);
 
   // Detect recovery, error callbacks, and verification state from URL query or hash
   useEffect(() => {
@@ -99,6 +125,10 @@ export default function AuthPage() {
     setShowResendBtn(false);
 
     if (mode === 'recovery') {
+      if (!isAuthenticated) {
+        setErrorMsg('Your password recovery session has expired or is invalid. Please request a new reset link.');
+        return;
+      }
       if (!password || password.length < 6) {
         setErrorMsg('Password must be at least 6 characters.');
         return;
@@ -114,13 +144,13 @@ export default function AuthPage() {
         if (error) {
           setErrorMsg(error.message || 'Failed to update password.');
         } else {
-          setSuccessMsg('Your password has been updated successfully. Please sign in with your new password.');
+          setSuccessMsg('Your password has been updated successfully! Entering CampusWave...');
           setPassword('');
           setConfirmPassword('');
-          setTimeout(() => {
-            setMode('signin');
-            setSuccessMsg('');
-          }, 2500);
+          recoveryTimerRef.current = setTimeout(() => {
+            clearRecovery();
+            navigate(getDestination(), { replace: true });
+          }, 1500);
         }
       } catch (err) {
         setErrorMsg(err.message || 'Password update failed.');
@@ -214,6 +244,7 @@ export default function AuthPage() {
 
         if (res.requiresVerification) {
           setSuccessMsg('Account created! Please check your email to verify your account before signing in.');
+          setShowResendBtn(true);
           setLoading(false);
           return;
         }
@@ -232,10 +263,15 @@ export default function AuthPage() {
   };
 
   const handleResendVerification = async () => {
-    if (!email) return;
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setErrorMsg('Please enter your college email address above, then click Resend verification email.');
+      return;
+    }
     setLoading(true);
+    setErrorMsg('');
     try {
-      const { error } = await resendVerification(email);
+      const { error } = await resendVerification(cleanEmail);
       if (error) {
         const raw = (error.message || '').toLowerCase();
         if (raw.includes('rate limit')) {
@@ -314,6 +350,7 @@ export default function AuthPage() {
                     placeholder="e.g. Alex Rivera"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
+                    autoComplete="name"
                     required
                   />
                 </div>
@@ -333,6 +370,7 @@ export default function AuthPage() {
                     placeholder="student@college.edu"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    autoComplete="email"
                     required
                   />
                 </div>
@@ -354,6 +392,7 @@ export default function AuthPage() {
                         setMode('forgot');
                         setErrorMsg('');
                         setSuccessMsg('');
+                        setShowResendBtn(false);
                       }}
                     >
                       Forgot password?
@@ -369,6 +408,7 @@ export default function AuthPage() {
                     placeholder="••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
+                    autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
                     required
                   />
                 </div>
@@ -388,6 +428,7 @@ export default function AuthPage() {
                     placeholder="••••••••"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
+                    autoComplete="new-password"
                     required
                   />
                 </div>
@@ -434,6 +475,7 @@ export default function AuthPage() {
                   setMode('signup');
                   setErrorMsg('');
                   setSuccessMsg('');
+                  setShowResendBtn(false);
                 }}
               >
                 Register now
@@ -451,6 +493,7 @@ export default function AuthPage() {
                   setMode('signin');
                   setErrorMsg('');
                   setSuccessMsg('');
+                  setShowResendBtn(false);
                 }}
               >
                 Sign in instead
@@ -464,9 +507,11 @@ export default function AuthPage() {
                 type="button"
                 className="toggle-mode-btn back-btn"
                 onClick={() => {
+                  clearRecovery();
                   setMode('signin');
                   setErrorMsg('');
                   setSuccessMsg('');
+                  setShowResendBtn(false);
                 }}
               >
                 <ArrowLeft size={13} />

@@ -20,17 +20,13 @@ export function normalizeEmail(email) {
 export function getAuthRedirectUrl(path = '/login') {
   if (typeof window === 'undefined') return undefined;
 
-  // Optional environment override (e.g. LAN IP for mobile testing when signup originates on desktop)
+  // Always prefer the active browser origin so email confirmations and password
+  // recovery links return to the exact origin where localStorage/PKCE state lives.
+  const currentOrigin = window.location.origin ? window.location.origin.replace(/\/$/, '') : '';
   const envAppUrl = import.meta.env.VITE_APP_URL ? import.meta.env.VITE_APP_URL.trim().replace(/\/$/, '') : '';
+  const baseOrigin = currentOrigin || envAppUrl;
 
-  // Current browser origin (e.g. http://192.168.1.10:5173 when opened on phone or http://localhost:5173 on PC)
-  const currentOrigin = window.location.origin.replace(/\/$/, '');
-
-  // If currently accessing on localhost and an explicit LAN/app URL is configured, use the LAN URL
-  // so verification emails opened on a phone redirect to the LAN interface instead of unreachable phone localhost.
-  // Otherwise, use current browser origin.
-  const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-  const baseOrigin = isLocalhost && envAppUrl ? envAppUrl : currentOrigin;
+  if (!baseOrigin) return undefined;
 
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   return `${baseOrigin}${cleanPath}`;
@@ -43,7 +39,30 @@ export function getAuthRedirectUrl(path = '/login') {
  */
 export const authService = {
   /**
-   * Retrieves the current Supabase session and associated user profile.
+   * Synchronizes authorized staff role via RPC and fetches the authoritative profile.
+   * @param {string} userId
+   * @returns {Promise<Object|null>}
+   */
+  async syncAndGetProfile(userId) {
+    if (!isSupabaseConfigured || !userId) {
+      return null;
+    }
+
+    try {
+      const { error: rpcError } = await supabase.rpc('sync_authorized_staff_role');
+      if (rpcError) {
+        console.warn('Role synchronization note:', rpcError.message);
+      }
+    } catch (rpcErr) {
+      console.warn('Role synchronization exception:', rpcErr.message);
+    }
+
+    return await this.getProfile(userId);
+  },
+
+  /**
+   * Retrieves the current Supabase session, validates it against Auth server when online,
+   * and loads the associated user profile.
    * @returns {Promise<{ session: Object|null, user: Object|null, profile: Object|null }>}
    */
   async getSession() {
@@ -57,15 +76,19 @@ export const authService = {
         return { session: null, user: null, profile: null };
       }
 
-      // Synchronize authorized staff role via database RPC
-      try {
-        await supabase.rpc('sync_authorized_staff_role');
-      } catch (rpcErr) {
-        // RPC may not exist if migration hasn't been executed yet
+      // Verify the JWT is still valid on the server (catches deleted/revoked users)
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      if (userError) {
+        const status = userError.status;
+        if (status === 401 || status === 403 || userError.code === 'user_not_found') {
+          await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+          return { session: null, user: null, profile: null };
+        }
       }
 
-      const profile = await this.getProfile(session.user.id);
-      return { session, user: session.user, profile };
+      const verifiedUser = userData?.user || session.user;
+      const profile = await this.syncAndGetProfile(verifiedUser.id);
+      return { session, user: verifiedUser, profile };
     } catch (err) {
       console.warn('Session verification exception:', err.message);
       return { session: null, user: null, profile: null };
@@ -136,14 +159,7 @@ export const authService = {
       return { user: null, profile: null, session: null, error };
     }
 
-    // Synchronize authorized role from authorized_staff table via SECURITY DEFINER RPC
-    try {
-      await supabase.rpc('sync_authorized_staff_role');
-    } catch (rpcErr) {
-      console.warn('Role synchronization note:', rpcErr.message);
-    }
-
-    const profile = await this.getProfile(data.user.id);
+    const profile = await this.syncAndGetProfile(data.user.id);
     return { user: data.user, profile, session: data.session, error: null };
   },
 
@@ -194,16 +210,23 @@ export const authService = {
       return { user: null, profile: null, session: null, requiresVerification: false, error };
     }
 
+    // Supabase returns a user with empty identities array when email is already registered
+    // and email confirmation / anti-enumeration is enabled.
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      return {
+        user: null,
+        profile: null,
+        session: null,
+        requiresVerification: false,
+        error: new Error('An account with this email already exists. Please sign in or reset your password.')
+      };
+    }
+
     // If email confirmation is enabled in Supabase, session is null
     const requiresVerification = !data.session && Boolean(data.user);
 
     if (data.session && data.user) {
-      try {
-        await supabase.rpc('sync_authorized_staff_role');
-      } catch (rpcErr) {
-        // Trigger on_auth_user_created handles creation
-      }
-      const profile = await this.getProfile(data.user.id);
+      const profile = await this.syncAndGetProfile(data.user.id);
       return { user: data.user, profile, session: data.session, requiresVerification: false, error: null };
     }
 
@@ -224,7 +247,11 @@ export const authService = {
     if (!isSupabaseConfigured) {
       return { error: null };
     }
-    return await supabase.auth.signOut();
+    const res = await supabase.auth.signOut();
+    if (res?.error) {
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    }
+    return res;
   },
 
   /**

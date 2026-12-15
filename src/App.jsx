@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
-import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
+import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import LoadingState from './components/LoadingState';
@@ -36,6 +36,20 @@ function ScrollToTop() {
   return null;
 }
 
+function AuthRecoveryRedirect() {
+  const { isRecovery } = useAuth();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (isRecovery && pathname !== '/login' && pathname !== '/auth') {
+      navigate('/login?type=recovery', { replace: true });
+    }
+  }, [isRecovery, pathname, navigate]);
+
+  return null;
+}
+
 export default function App() {
   const [showIntro, setShowIntro] = useState(() => {
     try {
@@ -57,6 +71,7 @@ export default function App() {
       <BrowserRouter>
         {showIntro && <IntroAnimation onComplete={handleIntroComplete} />}
         <ScrollToTop />
+        <AuthRecoveryRedirect />
         <div className="app-container">
           <Navbar />
 

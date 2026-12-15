@@ -50,7 +50,7 @@ export const adminService = {
 
   /**
    * Update a user's role (admin operation).
-   * Enforced server-side by PostgreSQL RLS & trigger.
+   * Enforced server-side by PostgreSQL RLS & trigger, and keeps authorized_staff in sync.
    */
   async updateUserRole(userId, newRole) {
     if (!['student', 'rj', 'admin'].includes(newRole)) {
@@ -61,7 +61,18 @@ export const adminService = {
       return { data: null, error: new Error('Supabase is not configured.') };
     }
 
-    return await supabase
+    const { data: targetProfile } = await supabase
+      .from('profiles')
+      .select('id, email, role')
+      .eq('id', userId)
+      .maybeSingle();
+
+    const normEmail = targetProfile?.email ? targetProfile.email.trim().toLowerCase() : '';
+    if (normEmail === 'jalagadugulavivekraj@gmail.com' && newRole !== 'admin') {
+      return { data: null, error: new Error('Prohibited: The primary station owner cannot be demoted.') };
+    }
+
+    const res = await supabase
       .from('profiles')
       .update({
         role: newRole,
@@ -70,6 +81,38 @@ export const adminService = {
       .eq('id', userId)
       .select()
       .single();
+
+    if (!res.error && normEmail) {
+      try {
+        if (newRole === 'rj' || newRole === 'admin') {
+          const { data: existingStaff } = await supabase
+            .from('authorized_staff')
+            .select('id')
+            .ilike('email', normEmail)
+            .maybeSingle();
+
+          if (existingStaff?.id) {
+            await supabase
+              .from('authorized_staff')
+              .update({ role: newRole, is_active: true, updated_at: new Date().toISOString() })
+              .eq('id', existingStaff.id);
+          } else {
+            await supabase
+              .from('authorized_staff')
+              .insert([{ email: normEmail, role: newRole, is_active: true }]);
+          }
+        } else if (newRole === 'student') {
+          await supabase
+            .from('authorized_staff')
+            .update({ is_active: false, updated_at: new Date().toISOString() })
+            .ilike('email', normEmail);
+        }
+      } catch (syncErr) {
+        console.warn('authorized_staff sync warning:', syncErr.message);
+      }
+    }
+
+    return res;
   },
 
   /**
@@ -280,7 +323,7 @@ export const adminService = {
       return { data: null, error: new Error("Role must be 'rj' or 'admin'. Students cannot be placed in staff authorization.") };
     }
 
-    return await supabase
+    const res = await supabase
       .from('authorized_staff')
       .insert([
         {
@@ -291,6 +334,15 @@ export const adminService = {
       ])
       .select()
       .single();
+
+    if (!res.error && is_active) {
+      await supabase
+        .from('profiles')
+        .update({ role, updated_at: new Date().toISOString() })
+        .ilike('email', normEmail);
+    }
+
+    return res;
   },
 
   /**
@@ -315,7 +367,7 @@ export const adminService = {
       return { data: null, error: new Error("Role must be 'rj' or 'admin'.") };
     }
 
-    return await supabase
+    const res = await supabase
       .from('authorized_staff')
       .update({
         ...updates,
@@ -324,6 +376,16 @@ export const adminService = {
       .eq('id', id)
       .select()
       .single();
+
+    if (!res.error && res.data?.email) {
+      const targetProfileRole = res.data.is_active ? res.data.role : 'student';
+      await supabase
+        .from('profiles')
+        .update({ role: targetProfileRole, updated_at: new Date().toISOString() })
+        .ilike('email', res.data.email.trim().toLowerCase());
+    }
+
+    return res;
   },
 
   /**
@@ -339,9 +401,18 @@ export const adminService = {
       return { error: new Error('Prohibited: The primary station owner record (jalagadugulavivekraj@gmail.com) cannot be deleted.') };
     }
 
-    return await supabase
+    const res = await supabase
       .from('authorized_staff')
       .delete()
       .eq('id', id);
+
+    if (!res.error && normEmail) {
+      await supabase
+        .from('profiles')
+        .update({ role: 'student', updated_at: new Date().toISOString() })
+        .ilike('email', normEmail);
+    }
+
+    return res;
   }
 };
