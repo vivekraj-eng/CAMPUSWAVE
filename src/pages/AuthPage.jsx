@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { useNavigate, useLocation, Link } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Lock,
   Mail,
@@ -10,7 +10,9 @@ import {
   AlertCircle,
   KeyRound,
   Send,
-  ArrowLeft
+  ArrowLeft,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import BrandLogo from '../components/BrandLogo';
@@ -26,6 +28,8 @@ export default function AuthPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [showResendBtn, setShowResendBtn] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const {
     isAuthenticated,
@@ -403,14 +407,23 @@ export default function AuthPage() {
                   <Lock size={16} className="input-icon" />
                   <input
                     id="auth-pass"
-                    type="password"
-                    className="form-input"
+                    type={showPassword ? 'text' : 'password'}
+                    className="form-input has-toggle"
                     placeholder="••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
                     required
                   />
+                  <button
+                    type="button"
+                    className="password-toggle-btn"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
                 </div>
               </div>
             )}
@@ -423,14 +436,23 @@ export default function AuthPage() {
                   <KeyRound size={16} className="input-icon" />
                   <input
                     id="auth-confirm-pass"
-                    type="password"
-                    className="form-input"
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    className="form-input has-toggle"
                     placeholder="••••••••"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     autoComplete="new-password"
                     required
                   />
+                  <button
+                    type="button"
+                    className="password-toggle-btn"
+                    onClick={() => setShowConfirmPassword((prev) => !prev)}
+                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    title={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                  >
+                    {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
                 </div>
               </div>
             )}
@@ -584,6 +606,28 @@ export default function AuthPage() {
         }
         .input-with-icon .form-input {
           padding-left: 42px;
+        }
+        .input-with-icon .form-input.has-toggle {
+          padding-right: 42px;
+        }
+        .password-toggle-btn {
+          position: absolute;
+          right: 12px;
+          top: 50%;
+          transform: translateY(-50%);
+          background: none;
+          border: none;
+          padding: 4px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          color: var(--text-muted);
+          cursor: pointer;
+          border-radius: 4px;
+          transition: color var(--transition-fast);
+        }
+        .password-toggle-btn:hover {
+          color: #FFFFFF;
         }
         .auth-submit-btn {
           width: 100%;
